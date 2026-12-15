@@ -1,0 +1,24 @@
+# Blueprint do Render: New + > Blueprint > escolha o repositório com estes arquivos.
+services:
+  - type: web
+    name: uan
+    runtime: python
+    plan: starter            # plano pago: não dorme por inatividade
+    buildCommand: pip install -r requirements.txt
+    startCommand: python app.py
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: SECRET_KEY          # chave das sessões: fixa entre reinícios (ninguém é deslogado)
+        generateValue: true
+      - key: DATA_DIR            # banco, uploads e chave ficam no disco persistente
+        value: /var/data
+      - key: CREATOR_USER        # o Render pergunta ao criar o serviço; não fica no repositório
+        sync: false
+      - key: CREATOR_PASS
+        sync: false
+    disk:                        # disco persistente: contas, posts e fotos sobrevivem a deploy e reinício
+      name: uan-dados
+      mountPath: /var/data
+      sizeGB: 1

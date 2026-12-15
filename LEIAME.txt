@@ -2,18 +2,10 @@ UNIFIED ALLY NETWORK - U.A.N
 ============================
 Rede social fechada. Só login (usuário + senha), sem cadastro público, sem IA, sem moderação, sem GIPHY.
 
-RODAR
-  1. pip install flask pillow           (ffmpeg opcional: gera versões 720p/360p dos vídeos)
-  2. Instale o cloudflared: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/
-  3. python app.py        (ou ./iniciar.sh)
-
-  O servidor sobe em http://127.0.0.1:5000 e abre sozinho o túnel do cloudflared. O endereço público aparece
-  no terminal:   🌐 Endereço público da U.A.N: https://xxxx.trycloudflare.com
-  (túnel rápido: o endereço muda a cada execução).
-
-  Domínio fixo: crie um túnel no painel da Cloudflare (Zero Trust > Networks > Tunnels), aponte o hostname
-  para http://localhost:5000 e rode com a variável:   CLOUDFLARED_TOKEN=<token do túnel> python app.py
-  Para não abrir túnel (só local):   NO_TUNNEL=1 python app.py
+RODAR (local, para testar)
+  pip install flask pillow           (ffmpeg opcional: gera versões 720p/360p dos vídeos)
+  python app.py        (ou ./iniciar.sh)   ->   http://127.0.0.1:5000
+  O endereço público é o link do Render (veja DEPLOY NO RENDER, no fim). Não há túnel nem Cloudflare/ngrok.
 
 COMO ENTRAR (só login)
   A tela de entrada tem apenas usuário e senha. Não existe cadastro: as contas são criadas pelo CRIADOR e pelos
@@ -42,10 +34,24 @@ FUNÇÕES
   Tudo exige login: não há visitante, perfil público, sitemap nem indexação em buscadores.
 
 VARIÁVEIS DE AMBIENTE (opcionais)
-  PORT=5000  HOST=127.0.0.1 (0.0.0.0 abre para a rede local)  DATA_DIR  SECRET_KEY  CLOUDFLARED_TOKEN  NO_TUNNEL
+  PORT=5000  HOST=127.0.0.1 (0.0.0.0 abre para a rede local)  DATA_DIR  SECRET_KEY  PING_SECONDS  KEEPALIVE_URL  CREATOR_USER  CREATOR_PASS
   TURN_URL TURN_USER TURN_PASS   servidor TURN (chamadas atrás de NAT/4G restritivo)   STUN_URL
   MAX_IMAGE_MB=25 MAX_GIF_MB=15 MAX_VIDEO_MB=95 MAX_VIDEO_SEC=1800 ROOM_MAX_SPEAKERS=10 ROOM_MAX_LISTENERS=200
-  O túnel da Cloudflare aceita até 100 MB por envio; por isso o vídeo vem limitado a 95 MB.
+  O limite de vídeo (95 MB) deixa folga sob o teto de 100 MB por envio comum em proxies; ajuste com MAX_VIDEO_MB.
 
 DADOS
   Banco: uan.db (novo; não lê o banco antigo). Uploads: pasta uploads/. Chave de sessão: .secret.
+
+DEPLOY NO RENDER
+  1. Suba o conteúdo desta pasta (app.py, static/, render.yaml, requirements.txt...) para um repositório no GitHub.
+  2. No Render: New + > Blueprint > escolha o repositório. Ele lê o render.yaml e pergunta CREATOR_USER e CREATOR_PASS
+     (usuário e senha do criador: é com eles que você entra pela 1ª vez).
+  3. Quando o deploy terminar, abra o endereço https://uan-xxxx.onrender.com e entre com o criador.
+  O servidor chama a si mesmo em /healthz a cada 70 s (PING_SECONDS muda; KEEPALIVE_URL força outro endereço), o que
+  impede o plano grátis de dormir por inatividade.
+  O render.yaml usa plano pago (não dorme) com disco persistente em /var/data (DATA_DIR): contas, posts e fotos
+  sobrevivem a deploy e reinício. O CREATOR_USER/CREATOR_PASS só cria o criador se o banco ainda não tiver um.
+  Reinícios continuam acontecendo (deploy, manutenção do Render), mas sem perda de dados e com poucos segundos fora do ar.
+  Para ficar no plano grátis (dorme e perde os dados a cada reinício): troque "plan: starter" por "plan: free" e apague
+  o bloco "disk" e a variável DATA_DIR.
+  Sem ffmpeg no Render: vídeos sobem normalmente, mas sem as versões 720p/360p.

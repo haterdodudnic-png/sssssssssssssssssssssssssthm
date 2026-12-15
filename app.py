@@ -3,13 +3,13 @@ UNIFIED ALLY NETWORK - U.A.N
 Rede social fechada em um único servidor Flask (SQLite, sem serviços externos de IA ou GIF).
 
     pip install flask pillow
-    python app.py            # sobe o servidor, abre o túnel do cloudflared e libera o shell (/criador, /conta...)
+    python app.py            # sobe o servidor (no Render, o link público é o do próprio Render)
 
 Entrada: só login (usuário + senha). Não existe cadastro público: as contas são criadas pelo CRIADOR e pelos
 ADMINISTRADORES (painel "Administração" dentro da rede, ou pelo shell deste terminal).
 O criador é definido uma única vez no terminal:  /criador <usuario> <senha>
 """
-import atexit, logging, os, re, secrets, shlex, sqlite3, subprocess, sys, threading, time
+import logging, os, re, secrets, shlex, sqlite3, sys, threading, time, urllib.request
 from flask import Flask, Response, g, jsonify, request, send_from_directory, session
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -21,6 +21,8 @@ KEY = os.path.join(DATA, ".secret")
 if not os.path.exists(KEY) and not os.environ.get("SECRET_KEY"):
     open(KEY, "w").write(secrets.token_hex(32))
 
+ON_RENDER = bool(os.environ.get("RENDER"))                     # o Render define RENDER=true nos serviços dele
+PING_SECONDS = max(5, int(os.environ.get("PING_SECONDS", 70)))   # intervalo do ping que mantém o serviço acordado
 PW_MIN, PW_MAX = 6, 72
 DUMMY_HASH = generate_password_hash(secrets.token_hex(8))
 ROLES = ("creator", "admin", "user")
@@ -28,14 +30,16 @@ USER_RE = re.compile(r"^[a-z0-9_]{3,20}$")
 
 
 class Edge:
-    """Atrás do cloudflared: usa o IP real (CF-Connecting-IP) e o https informado pelo túnel.
-    Só confia nesses cabeçalhos quando a conexão vem do próprio computador (onde o cloudflared roda)."""
+    """Atrás do proxy do Render: usa o IP real do visitante e o https informado por ele.
+    Só confia nesses cabeçalhos no Render, onde o serviço só é alcançável pelo proxy deles."""
     def __init__(self, wsgi):
         self.wsgi = wsgi
 
     def __call__(self, env, start):
-        if env.get("REMOTE_ADDR") in ("127.0.0.1", "::1"):
-            ip = (env.get("HTTP_CF_CONNECTING_IP") or "").strip()
+        if ON_RENDER:
+            ip = (env.get("HTTP_CF_CONNECTING_IP") or env.get("HTTP_TRUE_CLIENT_IP") or "").strip()
+            if not ip:
+                ip = (env.get("HTTP_X_FORWARDED_FOR") or "").split(",")[0].strip()
             if ip:
                 env["REMOTE_ADDR"] = ip
             if (env.get("HTTP_X_FORWARDED_PROTO") or "").split(",")[0].strip() == "https":
@@ -602,6 +606,12 @@ def robots():
     return Response("User-agent: *\nDisallow: /\n", mimetype="text/plain")
 
 
+@app.get("/healthz")
+def healthz():
+    """Leve e sem login: usado pelo health check do Render e pelo ping de keep-alive."""
+    return Response("ok", mimetype="text/plain", headers={"Cache-Control": "no-store"})
+
+
 # ============================================================ SHELL DO ADMINISTRADOR (este terminal)
 HELP = """
   /criador <usuario> [senha]          define o CRIADOR (cria a conta ou promove a existente; pede a senha se omitida)
@@ -705,47 +715,62 @@ def panel():
             print("  ! erro:", e)
 
 
-# ============================================================ TÚNEL (pycloudflared)
-def start_tunnel(port):
-    """Abre o túnel da Cloudflare com o pycloudflared (ele baixa o cloudflared sozinho na 1ª vez).
-    - Sem configuração: túnel rápido, endereço https://xxxx.trycloudflare.com novo a cada execução.
-    - Com CLOUDFLARED_TOKEN (túnel nomeado criado no painel da Cloudflare): usa o seu domínio fixo."""
-    if os.environ.get("NO_TUNNEL"):
-        return
-    try:
-        from pycloudflared import try_cloudflare
-    except ImportError:
-        print("  ! pycloudflared não instalado: a rede está só em http://127.0.0.1:%d.\n    Rode:  pip install pycloudflared" % port)
-        return
-    tok = os.environ.get("CLOUDFLARED_TOKEN", "").strip()
+# ============================================================ KEEP-ALIVE (ping a cada 70 s, sempre)
+def keepalive_url(port):
+    """Endereço que o ping chama. No Render usa o endereço público (RENDER_EXTERNAL_URL), para a requisição
+    passar pelo proxy deles e contar como tráfego; KEEPALIVE_URL força outro; sem nenhum dos dois, chama o próprio servidor."""
+    base = (os.environ.get("KEEPALIVE_URL") or os.environ.get("RENDER_EXTERNAL_URL") or f"http://127.0.0.1:{port}").strip().rstrip("/")
+    return base + "/healthz"
+
+
+def start_keepalive(port):
+    """Thread que dispara uma requisição a cada PING_SECONDS (70) segundos, repetidamente e para sempre.
+    Erros nunca derrubam o laço: ele só tenta de novo no próximo intervalo."""
+    url = keepalive_url(port)
 
     def run():
-        try:
-            if tok:                                   # túnel nomeado: reaproveita o binário baixado pelo pycloudflared
-                from pycloudflared.util import download, get_info
-                info = get_info()
-                if not os.path.exists(info.executable):
-                    download(info)
-                proc = subprocess.Popen([str(info.executable), "tunnel", "--no-autoupdate", "run", "--token", tok],
-                                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, bufsize=1)
-                atexit.register(lambda: proc.poll() is None and proc.terminate())
-                print("\n  🌐 Túnel nomeado iniciado: acesse pelo domínio configurado no painel da Cloudflare.\n")
-            else:
-                urls = try_cloudflare(port=port, verbose=False)
-                proc = urls.process
-                print(f"\n  🌐 Endereço público da U.A.N: {urls.tunnel}\n")
-        except Exception as e:
-            print("  ! não consegui abrir o túnel (%s: %s). A rede segue em http://127.0.0.1:%d" % (type(e).__name__, e, port))
-            return
-        for _ in proc.stderr:                         # esvazia o log do cloudflared (se encher, o túnel trava)
-            pass
-        print("  ! o túnel parou. Reinicie o servidor para gerar outro endereço.")
-    threading.Thread(target=run, daemon=True).start()
+        failing, nxt = False, time.monotonic() + PING_SECONDS
+        while True:
+            time.sleep(max(0, nxt - time.monotonic()))
+            nxt += PING_SECONDS                       # agenda pelo relógio: o intervalo não acumula atraso
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "UAN-keepalive"})
+                with urllib.request.urlopen(req, timeout=25) as r:
+                    r.read(16)
+                if failing:
+                    print("  ✔ keep-alive voltou a responder")
+                failing = False
+            except Exception as e:
+                if not failing:                        # registra só o início de uma sequência de falhas
+                    print(f"  ! keep-alive falhou ({type(e).__name__}: {e}); continuo tentando a cada {PING_SECONDS}s")
+                failing = True
+    threading.Thread(target=run, daemon=True, name="keepalive").start()
+    print(f"  ⏱ keep-alive: uma requisição a cada {PING_SECONDS}s em {url}")
+
+
+def seed_creator():
+    """Sem disco permanente (plano grátis do Render) o banco nasce vazio a cada reinício. Com CREATOR_USER e CREATOR_PASS
+    definidos, o criador é criado sozinho quando ainda não existe um."""
+    name, pw = (os.environ.get("CREATOR_USER") or "").strip().lower().lstrip("@"), os.environ.get("CREATOR_PASS") or ""
+    if not name or creator():
+        return
+    if not USER_RE.match(name) or not valid_pw(pw):
+        return print("  ! CREATOR_USER/CREATOR_PASS inválidos (usuário: 3-20 a-z 0-9 _; senha: %d a %d caracteres)" % (PW_MIN, PW_MAX))
+    u = get_user(name)
+    if u:
+        q("update users set role='creator' where id=?", (u["id"],), write=True)
+        set_password(u["id"], pw)
+    else:
+        _, err = create_account(name, pw, role="creator")
+        if err:
+            return print("  !", err)
+    print(f"  ✔ criador @{name} criado a partir das variáveis de ambiente")
 
 
 def bootstrap():
     init_db()
     social.init(DB)
+    seed_creator()
 
 
 bootstrap()
@@ -757,13 +782,13 @@ if __name__ == "__main__":
         sys.exit(0)
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
     port = int(os.environ.get("PORT", 5000))
-    host = os.environ.get("HOST", "127.0.0.1")          # só o próprio PC (o cloudflared conecta aqui); HOST=0.0.0.0 abre para a rede local
+    host = os.environ.get("HOST", "0.0.0.0" if ON_RENDER else "127.0.0.1")   # Render: 0.0.0.0; no PC: só local (HOST=0.0.0.0 abre para a rede local)
     print(f"\n  UNIFIED ALLY NETWORK - U.A.N no ar: http://127.0.0.1:{port}")
     if not creator():
         print("  ⚠ Ainda não há criador: ninguém consegue entrar. Defina com:  /criador <usuario> <senha>")
     elif count("select count(*) from users where pw is null"):
         print("  ⚠ Há contas antigas sem senha (não conseguem entrar). Defina com:  /senha <usuario> <senha>")
-    start_tunnel(port)
+    start_keepalive(port)
     if sys.stdin.isatty() or os.environ.get("UAN_SHELL"):
         threading.Thread(target=panel, daemon=True).start()
     else:
