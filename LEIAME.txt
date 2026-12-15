@@ -1,0 +1,51 @@
+UNIFIED ALLY NETWORK - U.A.N
+============================
+Rede social fechada. Só login (usuário + senha), sem cadastro público, sem IA, sem moderação, sem GIPHY.
+
+RODAR
+  1. pip install flask pillow           (ffmpeg opcional: gera versões 720p/360p dos vídeos)
+  2. Instale o cloudflared: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/
+  3. python app.py        (ou ./iniciar.sh)
+
+  O servidor sobe em http://127.0.0.1:5000 e abre sozinho o túnel do cloudflared. O endereço público aparece
+  no terminal:   🌐 Endereço público da U.A.N: https://xxxx.trycloudflare.com
+  (túnel rápido: o endereço muda a cada execução).
+
+  Domínio fixo: crie um túnel no painel da Cloudflare (Zero Trust > Networks > Tunnels), aponte o hostname
+  para http://localhost:5000 e rode com a variável:   CLOUDFLARED_TOKEN=<token do túnel> python app.py
+  Para não abrir túnel (só local):   NO_TUNNEL=1 python app.py
+
+COMO ENTRAR (só login)
+  A tela de entrada tem apenas usuário e senha. Não existe cadastro: as contas são criadas pelo CRIADOR e pelos
+  ADMINISTRADORES, que escolhem usuário, nome, foto, bio e senha da conta.
+
+  1) Defina o CRIADOR (uma vez, no terminal onde o servidor roda):
+         /criador <usuario> <senha>          (sem terminal interativo:  python app.py criador <usuario> <senha>)
+     Se o usuário já existir (ex.: conta de antes desta versão), ele é promovido e ganha a senha. Só existe 1 criador;
+     definir outro faz o anterior virar administrador.
+  2) Depois, dentro da rede, criador e adms usam 🛡 Administração para criar contas, redefinir senhas e excluir contas.
+     Só o criador cria administradores, promove/rebaixa e mexe em adms. Adm só gerencia contas comuns.
+     Ao criar uma conta, a tela mostra usuário e senha uma única vez para você entregar à pessoa.
+  3) O usuário pode trocar a própria senha e sair pelo próprio Perfil (🔑 Senha / 🚪 Sair).
+
+  Comandos do shell:  /criador  /conta <usuario> [senha] [admin]  /senha <usuario> [nova]  /adm <usuario>  /rebaixar <usuario>
+                      /usuarios [busca]  /stats  /ajuda  /sair      (sem a senha no comando, ela é pedida sem eco)
+  Senhas: 6 a 72 caracteres, guardadas só como hash. Redefinir a senha derruba as sessões abertas daquela conta.
+  Erros de login: 8 tentativas erradas por IP (ou por usuário) bloqueiam por 10 minutos.
+  Contas de versões anteriores (sem senha) não entram até receberem uma: /criador (para a sua) e /senha <usuario> (demais).
+  O navegador guarda o acesso (cookie de 1 ano) até a pessoa tocar em Sair.
+
+FUNÇÕES
+  Feed, posts com fotos/vídeo/GIF enviado do aparelho, comentários, curtidas, seguir, mensagens, fotos nas mensagens,
+  chamadas de voz/vídeo (até 20), REUNIÕES (salas de áudio com anfitrião, palestrantes, ouvintes, mão levantada e chat),
+  locais (OpenStreetMap) e Privacidade (fotos, chamadas, locais; amigos próximos).
+  Tudo exige login: não há visitante, perfil público, sitemap nem indexação em buscadores.
+
+VARIÁVEIS DE AMBIENTE (opcionais)
+  PORT=5000  HOST=127.0.0.1 (0.0.0.0 abre para a rede local)  DATA_DIR  SECRET_KEY  CLOUDFLARED_TOKEN  NO_TUNNEL
+  TURN_URL TURN_USER TURN_PASS   servidor TURN (chamadas atrás de NAT/4G restritivo)   STUN_URL
+  MAX_IMAGE_MB=25 MAX_GIF_MB=15 MAX_VIDEO_MB=95 MAX_VIDEO_SEC=1800 ROOM_MAX_SPEAKERS=10 ROOM_MAX_LISTENERS=200
+  O túnel da Cloudflare aceita até 100 MB por envio; por isso o vídeo vem limitado a 95 MB.
+
+DADOS
+  Banco: uan.db (novo; não lê o banco antigo). Uploads: pasta uploads/. Chave de sessão: .secret.
